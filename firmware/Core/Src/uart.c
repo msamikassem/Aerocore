@@ -8,11 +8,12 @@
  * @file uart.c
  * @brief USART2 driver for the radio receiver on the STM32F411
  *
- * This file implements a simple polling driver for USART2. The radio
+ * This file implements an interrupt-driven driver for USART2. The radio
  * receiver is connected to PA2 (TX) and PA3 (RX), both using alternate
  * function AF7. The USART runs at 420000 baud with 8 data bits, no parity
- * and 1 stop bit. The baud rate register is calculated from the 16 MHz
- * clock the USART runs from at startup (HSI).
+ * and 1 stop bit. The baud rate register is calculated from the 48 MHz
+ * APB1 clock set by clock_96MHz(). Received bytes are fed to the CRSF
+ * parser in USART2_IRQHandler(). UART2_send() sends telemetry (blocking).
  *
  * @author Mohammed Kassem
  * @date 10/09/2026

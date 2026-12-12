@@ -13,8 +13,9 @@
  * PA4 --> CS
  *
  * Sensor configuration:
- * Accelerometer: +-4g (8192 LSB/g), output rate 1600 Hz
- * Gyroscope: +-250 dps (131.2 LSB/dps), output rate 3200 Hz
+ * Accelerometer: +-8g (4096 LSB/g, reset range), output rate 100 Hz
+ * Gyroscope: +-2000 dps (16.4 LSB/dps), output rate 400 Hz
+ * (rates decoded from ACC_CONF = 0x28 / GYR_CONF = 0x2A, see bmi_init())
  *
  * The BMI270 sends one dummy byte before the real data during an
  * SPI read. It also needs a configuration file after every power up,
@@ -46,7 +47,7 @@
 #define REG_GYR_X_LSB       0x12
 #define REG_INTERNAL_STATUS 0x21
 #define REG_ACC_CONF        0x40
-#define REG_ACC_RANGE       0x02
+#define REG_ACC_RANGE       0x02    // NOTE: ACC_RANGE is 0x41. 0x02 is ERR_REG (read-only)
 #define REG_GYR_CONF        0x42
 #define REG_GYR_RANGE       0x43
 #define REG_INIT_CTRL       0x59
@@ -288,9 +289,9 @@ uint8_t bmi_init(void)
     // 3. Settings
     bmi_write_reg(REG_PWR_CONF, 0x00);      // advanced power save OFF
     HAL_Delay(1);
-    bmi_write_reg(REG_ACC_CONF, 0x28);      // 800 Hz
-    bmi_write_reg(REG_ACC_RANGE, 0x01);     // +-4g
-    bmi_write_reg(REG_GYR_CONF, 0x2A);      // 800 Hz
+    bmi_write_reg(REG_ACC_CONF, 0x28);      // acc_odr 0x8 = 100 Hz, avg 4 samples, power optimized (800 Hz = 0x2B)
+    bmi_write_reg(REG_ACC_RANGE, 0x01);     // meant +-4g, but goes to ERR_REG: range stays at reset +-8g
+    bmi_write_reg(REG_GYR_CONF, 0x2A);      // gyr_odr 0xA = 400 Hz, normal filter, power optimized (800 Hz = 0x2B)
     bmi_write_reg(REG_GYR_RANGE, 0x00);     // +-2000 dps
     HAL_Delay(1);
 

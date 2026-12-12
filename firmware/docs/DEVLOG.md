@@ -351,6 +351,260 @@ Problems I ran into while building the Aerocore firmware and how I solved them.
 * A flag says "something happened". A lost link needs a timestamp and a timeout.
 * The timeout only works if the ELRS receiver stops sending RC packets when the link is lost. If it is set to send fixed failsafe values, the packets never stop.
 
+## Motor PWM (TIM4)
+
+### 15. PWM written for the old clock and 50 Hz
+
+**Date:** 10/10/2026
+
+**Problem:**
+
+* The PWM code was first written for the 16 MHz clock and a 50 Hz (20 ms) period, the old servo rate.
+* After moving to 96 MHz the timer settings had to be recalculated before connecting an ESC (see the old open issue).
+
+**Cause:**
+
+* TIM4 is on APB1, which runs at 48 MHz. When the APB1 prescaler is not 1, the timers get twice the bus clock, so TIM4 runs at 96 MHz, not 48 MHz.
+
+**Fix:**
+
+* `PSC = 95`: 96 MHz / 96 = 1 MHz, so 1 timer count = 1 us and the compare value is the pulse width in us.
+* `ARR = 2499`: a 2.5 ms period = 400 Hz.
+* `change_pwm(channel, value)` maps 0.0 to 1.0 to 1000 to 2000 us.
+
+**What I learned:**
+
+* Timer clocks on the STM32F4 are not always the bus clock. Check the "x2 when the APB prescaler is not 1" rule in the clock tree.
+* Pick the PWM rate the ESC supports, not the servo default.
+
+## Interrupt Priorities
+
+### 16. `NVIC_EnableIRQ(EXTI1_IRQn, 1)`
+
+**Date:** 10/10/2026
+
+**Problem:**
+
+* I wanted the IMU interrupt at priority 1 (below the radio UART at 0) and wrote `NVIC_EnableIRQ(EXTI1_IRQn, 1)`.
+
+**Cause:**
+
+* `NVIC_EnableIRQ()` only takes the interrupt number. It cannot set a priority.
+
+**Fix:**
+
+* `NVIC_SetPriority(EXTI1_IRQn, 1)` first, then `NVIC_EnableIRQ(EXTI1_IRQn)`.
+
+**What I learned:**
+
+* Enabling an interrupt and setting its priority are two separate CMSIS calls.
+
+## Flight Control
+
+### 17. Motor spin directions
+
+**Date:** 10/23/2026
+
+**Problem:**
+
+* The motor layout in `control.h` had every spin direction backwards (M1 CCW, M2 CW, ...) compared with how the props are really mounted.
+
+**Fix:**
+
+* Changed the layout to M1 rear right CW, M2 front right CCW, M3 rear left CCW, M4 front left CW, and updated the yaw column of the mixer (see also problem 24).
+
+**What I learned:**
+
+* The yaw signs of the mixer depend on the spin direction of each motor, so the layout comment is not just a comment.
+
+### 18. Arming and disarming logic
+
+**Date:** 10/23/2026
+
+**Problem:**
+
+* The first version armed as soon as the arm switch was on, whatever the throttle. Arming with the throttle up would spin the motors up straight away.
+* Turning the switch off only disarmed when the throttle was low, so the switch could not stop the motors in flight.
+
+**Fix:**
+
+* Switch off always disarms.
+* Switch on only arms when not armed yet and the throttle is below 5 %.
+* Once armed, it stays armed while the switch stays on, so raising the throttle does not disarm it.
+
+**What I learned:**
+
+* The disarm switch must work in every state. The throttle check belongs only on the arming side.
+
+## IMU Rate and Timing
+
+### 19. 1600 Hz was too sensitive to noise
+
+**Date:** 10/23/2026
+
+**Problem:**
+
+* At 1600 Hz in performance mode the gyro and accelerometer were very sensitive to noise.
+
+**Fix:**
+
+* Changed `ACC_CONF` to 0x28 and `GYR_CONF` to 0x2A, with the comments saying 800 Hz.
+* Changed `ACC_LSB_PER_G` to 4096 (±8g).
+
+**Note (found while updating the docs, not yet confirmed on the board):**
+
+* `acc_odr = 0x8` is 100 Hz and `gyr_odr = 0xA` is 400 Hz, not 800 Hz. 800 Hz is 0xB. Bit 7 is 0 in both, which is the power optimized filter mode.
+* `REG_ACC_RANGE` was changed from 0x41 to 0x02 in the same commit. 0x02 is `ERR_REG`, which is read-only, so the range write does nothing. The accelerometer stays at its reset range, which is ±8g, so 4096 LSB/g happens to be right.
+* See Open Issues.
+
+### 20. A missed IMU sample shortened dt
+
+**Date:** 10/23/2026
+
+**Problem:**
+
+* If the main loop had not picked up a sample when the next interrupt came, the handler overwrote `imu_cycles` with the new interval. The loop then integrated over one interval although two had passed, so the angle fell behind.
+
+**Fix:**
+
+* If `imu_ready` is still 1, the handler adds the new interval to `imu_cycles` instead of replacing it.
+
+**What I learned:**
+
+* dt has to cover all the time since the last update that was actually processed, not just since the last interrupt.
+
+## FreeRTOS
+
+### 21. Moving to FreeRTOS
+
+**Date:** 10/27/2026
+
+**Problem:**
+
+* The single main loop did everything: IMU, EKF, controller, telemetry and USB printing. A slow USB print could delay the flight loop.
+
+**Fix:**
+
+* Three tasks with CMSIS-RTOS v2: `flight_task` (Realtime, woken by the IMU), `telemetry_task` (Normal, every 100 ms) and `debug_task` (Low, USB prints). See the firmware README.
+* The IMU handler wakes the flight task with a thread flag (`flight_notify_from_isr()`). The IMU interrupt is turned on in `bmi_init()`, before the kernel starts, so the function does nothing until `osKernelGetState() == osKernelRunning`.
+* Removed `SVC_Handler`, `PendSV_Handler` and `SysTick_Handler` from `stm32f4xx_it.c`. The FreeRTOS port defines them, and two definitions do not link. ST's `cmsis_os2.c` SysTick handler also calls `HAL_IncTick()`, so `HAL_GetTick()` still works.
+* The flight task stops the motors if no IMU sample arrives for 200 ms.
+
+**What I learned:**
+
+* An interrupt that calls an RTOS function must have a priority number of at least `configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY` (1 here). The radio UART at 0 is fine only because it makes no RTOS calls.
+* An interrupt that is enabled before the scheduler starts must not call the RTOS yet.
+
+## Manual Tuning
+
+### 22. Motors stopped as soon as the throttle left the bottom
+
+**Date:** 10/31/2026
+
+**Problem:**
+
+* With manual tuning off, the drone armed, but the motors stopped as soon as the throttle came up.
+
+**Cause:**
+
+* When tuning was off, `tune_pid()` called `control_init()` to put the default gains back. `control_init()` also sets `armed = 0` and clears the PID memory, and `tune_pid()` runs every loop.
+* At low throttle `control_update()` arms again straight away, so it looked fine on the ground.
+
+**Fix:**
+
+* `tune_pid()` now only writes the six roll/pitch gains (`set_defaults()`). It never touches `armed` or the PID memory.
+
+**What I learned:**
+
+* An init function does more than its name suggests. Do not call it every loop just to reset one part.
+
+### 23. Gain jumps when switching gains, and one button instead of two switches
+
+**Date:** 10/31/2026
+
+**Problem:**
+
+* The first version used a CH9 enable switch, a CH7 3-position P/I/D selector and the CH10 slider. Selecting another gain set it to wherever the slider was, for example D jumping to 0.0014 in the middle of a hover.
+
+**Fix:**
+
+* One momentary button on CH9: tap = next gain, hold 1 s = manual tuning on/off. That frees CH7 for the autotune.
+* "Pickup": a newly selected gain only follows the slider once the slider has reached its current value or moved through it. The radio shows `^` or `v` until then.
+* The released state of the button is learned at power-up, so it works with either radio setup.
+
+**What I learned:**
+
+* Any control that sets an absolute value needs a pickup (or a relative mode) when it can take over from another source.
+
+### 24. Yaw signs of M1 and M3 in the mixer
+
+**Date:** 10/31/2026
+
+**Problem:**
+
+* After problem 17 the mixer had M1 `+yaw` and M3 `-yaw`, while M2 had `+yaw` and M4 `-yaw`.
+
+**Cause:**
+
+* M1 and M4 are both CW, M2 and M3 are both CCW. With those signs one CW and one CCW motor went up and the other pair went down, so the yaw torques cancelled. The right motors (M1, M2) went up and the left ones down, so a yaw correction acted like a roll command instead.
+
+**Fix:**
+
+* CW motors (M1, M4) `-yaw`, CCW motors (M2, M3) `+yaw`.
+
+**What I learned:**
+
+* Check each mixer column on its own: the roll column must split left/right, the pitch column front/rear, and the yaw column CW/CCW.
+* The props-off bench check (`mixer_check`, problem 27) checks exactly this.
+
+### 25. Gains and EKF values changed
+
+**Date:** 10/31/2026 to 11/05/2026
+
+| Setting | Before | Now |
+|---------|--------|-----|
+| Roll / pitch Ki | 0.35 | 0.039 |
+| Roll / pitch Kd | 0.0007 | 0.00013 |
+| Yaw Kp | 0.050 | 0.040 |
+| Yaw Ki | 0.35 | 0 |
+| `MAX_ANGLE_RAD` | 55 deg | 30 deg |
+| `ANGLE_KP` | 4.0 | 6.0 |
+| EKF R base | 3e-2 | 3e-1 |
+| Level trim (roll, pitch) | -1.0, 0.5 | -0.3, 0.9 |
+
+* The pitch trim came from a bench check: pitch read +0.4 deg with a trim of 0.5, so the trim became 0.9.
+
+## Radio
+
+### 26. CRC check and telemetry
+
+**Date:** 10/24/2026 (telemetry), 11/05/2026 (CRC)
+
+**Telemetry:**
+
+* `UART2_send()` sends bytes on the same USART that receives the channels (TX and RX are independent).
+* `CRSF_build_attitude()` (type 0x1E) and `CRSF_build_fm_frame()` (type 0x21, text) build the frames. The text shows the selected PID gain, so the gain can be read on the radio while tuning.
+* Sent from `telemetry_task` every 100 ms. `UART2_send()` is blocking, so it must never be called from the flight task.
+
+**CRC:**
+
+* RC packets are now dropped if the CRC-8 (0xD5, over type and payload) does not match (closes the old open issue).
+* The CRC function already existed for the telemetry frames. It is defined further down in `crsf.c`, so it needed a forward declaration before the parser.
+
+## Tools
+
+### 27. Autotune, flight recorder and bench check
+
+**Date:** 11/05/2026
+
+Added three tools to make tuning and fault finding possible without guessing:
+
+* **Bench check** (`mixer_check.c`): props off, tilt the drone by hand, and a USB line says what the drone thinks happened and whether the motors push back. Catches IMU orientation and motor order errors. See [control.md](control.md#bench-check-mixer_check).
+* **Flight recorder** (`flight_log.c`): the last 30 s of flight at 50 Hz in RAM, printed as CSV over USB with the `log` command. See the [firmware README](../README.md#flight-recorder).
+* **Autotune** (`autotune.c`): measures the frequency response of the roll axis in a hover and designs the rate PID gains. See [autotune.md](autotune.md).
+
+The USB debug screen was also rewritten: arm state, mode, radio link, throttle, attitude, gyro rates, the four motors in their real positions (seen from above) and the PID gains.
+
 ## Checked Results
 
 | Test | Result |
@@ -371,15 +625,17 @@ The small accelerometer X offset and the gyroscope noise are normal for an IMU a
 
 ## Open Issues / To Do
 
+* **IMU register values (problem 19).** `ACC_CONF = 0x28` gives 100 Hz and `GYR_CONF = 0x2A` gives 400 Hz, not the 800 Hz in the comments. For 800 Hz the ODR nibble must be 0xB. Decide which rate is wanted, and note that the autotune's per-call work was sized for an 800 Hz loop.
+* **Accelerometer range register (problem 19).** `REG_ACC_RANGE` is 0x02 (`ERR_REG`, read-only). It should be 0x41. Today the range is the reset value (±8g), which matches `ACC_LSB_PER_G = 4096`. If the address is fixed, the value written (0x01 = ±4g) and the scale must match.
+* `CRSF_build_pid_telemetry()` is declared in `crsf.h` but never defined.
 * The bias states (`x[2]`, `x[3]`) are not subtracted from the gyro in `predict()`, so the filter cannot track gyro drift on its own. Only the startup calibration offsets are used.
 * Pitch is wrapped to +-pi, but it should be limited to +-pi/2 (Euler angle singularity at 90 degrees).
 * `S = H P H^T + R` is computed as `H P + R`. It works only because H selects the first two states, and it must change if H changes.
 * Mount the flight controller on foam or rubber and check the BMI270 filter bandwidth settings, since motor vibration will affect the accelerometer.
-* Store the gyro offsets and the level trim in flash so they survive power cycles.
-* Add the CRC check to the CRSF parser. Right now a corrupted packet with the right length and type would be decoded.
-* Add the radio link timeout (problem 14) to `main.c` and set the ELRS failsafe mode so that RC packets stop when the link is lost.
+* Store the gyro offsets, the level trim and the tuned gains in flash so they survive power cycles.
+* Set the ELRS failsafe mode so that RC packets stop when the link is lost (the 500 ms timeout depends on it).
 * Check the real minimum and maximum of every channel on my radio (CRSF_MIN and CRSF_MAX are the usual values).
-* Check `pwm.c`: it was written for the 16 MHz clock, and TIM4 sits on APB1, which runs at 48 MHz now, so the ESC pulse widths must be recalculated before connecting a motor.
-* Measure the EKF update time and count IMU overruns (the main loop must finish a sample before the next interrupt).
+* Test all four motors with the ESCs and check the bench check gives `RESISTS` on every axis.
+* Measure the flight task time and count IMU overruns (how often problem 20's catch-up actually happens).
 * Build with optimization (-O2 or the Release configuration).
-* Test the filter in flight.
+* Test the filter and the controller in flight.

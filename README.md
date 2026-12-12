@@ -9,10 +9,18 @@ Aerocore is a flight controller for 3-inch FPV drones, built around an STM32F411
 - BMI270 6-axis IMU over SPI for gyro/accel
 - USB-C mainly for serial communication with a PC
 - Powers itself from a 4S LiPo, steps down to 5V (buck) and 3.3V (LDO) on board
-- Drives 4 ESCs via PWM 
+- Drives 4 ESCs via 400 Hz PWM
 - UART header for an ELRS receiver
 - Dedicated ST-Link header for programming/debugging
 - 2 status LEDs + 2 power LEDS (5v and 3v)
+
+On the firmware side (see [firmware/README.md](firmware/README.md)):
+
+- FreeRTOS with a flight task woken by the IMU data-ready interrupt
+- Roll/pitch attitude EKF with shake rejection
+- Rate PIDs, angle (self-level) and acro modes, quad X mixer
+- ELRS/CRSF receiver with CRC check, link-loss failsafe and telemetry back to the radio
+- PID tuning from the radio, an in-flight autotune, and a 30 s flight recorder readable over USB
 
 ## Key specs
 
@@ -43,7 +51,14 @@ hardware/                           -> PCB files
         cpl/                        -> component placement
         DRC/                        -> KiCAD Error and warning reports
     
-firmware/                           -> flight firmware
+firmware/                           -> flight firmware (STM32CubeIDE project)
+    Core/                           -> application code and drivers
+    docs/
+        DEVLOG                      -> firmware problems and how I solved them
+        ekf                         -> attitude EKF
+        radio                       -> UART, CRSF parser and telemetry
+        control                     -> PID, flight modes, mixer, manual tuning
+        autotune                    -> autotune guide and error codes
 docs/
     design-log                      -> PCB design decisions and difficulties
     specs                           -> PCB specifications  
@@ -55,12 +70,13 @@ docs/
 - [X] PCB layout
 - [X] Ordered from JLCPCB
 - [X] Board assembled and bring-up tested
-- [ ] Firmware
+- [X] Firmware
 - [ ] First flight
 
 ## Tools used
 
 - KiCad 7 for schematic + PCB
+- STM32CubeIDE / STM32CubeMX, ARM GNU Toolchain and FreeRTOS for the firmware
 
 ## License
 

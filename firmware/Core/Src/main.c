@@ -16,11 +16,12 @@
  *       controller and writes the four motor PWM values.
  *
  *   telemetry_task (normal priority)
- *       Every 100 ms it sends the attitude and the selected PID gain
- *       to the radio.
+ *       Every 100 ms it sends the attitude and a text line (the
+ *       autotune status, or the selected PID gain) to the radio.
  *
  *   debug_task     (lowest priority)
- *       Prints the PID gains over USB.
+ *       USB debug screen, the "log" command (flight recorder) and
+ *       the autotune messages.
  *
  * The interrupt handlers (IMU, radio, USB) still work with the global
  * variables from bmi.h and uart.h. The only RTOS part inside an
@@ -33,6 +34,9 @@
 
 #include "main.h"
 #include "cmsis_os2.h"
+#include "autotune.h"
+#include "mixer_check.h"
+#include "flight_log.h"
 
 // Stop the motors if no IMU sample arrives for this long
 #define IMU_TIMEOUT_MS          200U
@@ -61,6 +65,12 @@ volatile pid_sel_t pid_selected_gain = PID_SEL_P;
 // Latest roll and pitch, shared with the telemetry task
 static volatile float telem_roll_rad = 0.0f;
 static volatile float telem_pitch_rad = 0.0f;
+
+// Values the flight task shares with the debug task (for printing only)
+static volatile float    dbg_rates[3];          // body rates p, q, r (rad/s)
+static volatile float    dbg_motor[4];          // motor values M1..M4 (0..1)
+static volatile uint16_t dbg_throttle = 0;      // throttle channel (172..1811)
+static volatile uint16_t dbg_mode = 0;          // mode channel
 
 // Flight controller objects
 Attitude att;
@@ -263,15 +273,27 @@ static void flight_task(void *arg)
 
             in.rc = rc;
 
-            // Update the PID gains and remember the selected gain
+            // Manual tuning and the selected gain
+            //   CH9 button: tap = next gain (P, I, D), hold 1 s = manual on/off
+            //   CH10 slider: sets the selected gain while manual tuning is on
             pid_selected_gain = tune_pid(
-                rc[9 - 1],    // CH9: tuning enable switch
-                rc[7 - 1],    // CH7: select P, I, or D
-                rc[10 - 1],   // CH10: tuning slider
+                rc[MT_CH_BUTTON - 1],
+                rc[MT_CH_SLIDER - 1],
+                dt,
                 &ctrl
             );
 
+            // Autotune: CH7 switch (LOW off, HIGH run, MID keep tuned gains)
+
+            autotune_pre(&ctrl, rc);
+
             control_update(&ctrl, &in, dt, motor);
+
+            autotune_post(&ctrl, rc, rates, in.roll_rad,
+                     in.pitch_rad, dt, motor);
+
+            // Flight recorder (type "log" in the serial monitor after landing)
+            flight_log_record(&ctrl, rc, rates, in.roll_rad, in.pitch_rad, motor, dt);
         }
         else
         {
@@ -284,16 +306,33 @@ static void flight_task(void *arg)
             }
         }
 
+        // Copy values for the debug task
+        for (int i = 0; i < 3; i++)
+        {
+            dbg_rates[i] = rates[i];
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            dbg_motor[i] = motor[i];
+        }
+
+        dbg_throttle = rc[CH_THROTTLE - 1];
+        dbg_mode     = rc[CH_MODE - 1];
+
         // 3. Update motor PWM
+
         for (int i = 0; i < 4; i++)
         {
             change_pwm(i + 1, motor[i]);
         }
+
+
     }
 }
 
-/* Telemetry task: sends the attitude and the selected PID gain to the
- * radio every TELEMETRY_PERIOD_MS.
+/* Telemetry task: sends the attitude and the autotune status or the
+ * selected PID gain to the radio every TELEMETRY_PERIOD_MS.
  *
  * osDelayUntil() keeps the period steady, even if sending takes a
  * different time on each run.
@@ -321,16 +360,21 @@ static void telemetry_task(void *arg)
 
         UART2_send(attitude_packet, length);
 
-        // 2. Send only the selected PID gain
+        // 2. Send the autotune status, or the selected PID gain
         if (rc_link_ok())
         {
-            // Format only the selected gain as text
-            CRSF_pid_text(
-                pid_text,
-                sizeof(pid_text),
-                pid_selected_gain,
-                &ctrl
-            );
+            // While the autotune is active its status is shown ("AT RAMP 35%"),
+            // otherwise the selected gain as before
+            if (autotune_radio_text(pid_text, sizeof(pid_text)) == 0)
+            {
+                // "P: 0.050", or "TUNE P: 0.050" while manual tuning is on
+                manual_tune_text(
+                    pid_text,
+                    sizeof(pid_text),
+                    pid_selected_gain,
+                    &ctrl
+                );
+            }
 
             // Build the CRSF flight-mode text frame
             length = CRSF_build_fm_frame(pid_packet, pid_text);
@@ -341,7 +385,8 @@ static void telemetry_task(void *arg)
     }
 }
 
-/* Debug task: prints the PID gains over USB every PRINT_PERIOD_MS.
+/* Debug task: every PRINT_PERIOD_MS it handles USB commands ("log"),
+ * prints autotune messages and one line of the debug screen.
  * It has the lowest priority, so it never delays the flight task.
  */
 static void debug_task(void *arg)
@@ -351,31 +396,91 @@ static void debug_task(void *arg)
     for (;;)
     {
         osDelay(PRINT_PERIOD_MS);
+        autotune_report_poll();
+        flight_log_usb_poll();          // "log" command: prints the flight recording
+
+        if (flight_log_quiet())
+        {
+            continue;                   // keep the screen still for copying the log
+        }
 
 #if DEBUG_PRINT
         if (usb_tx_ready())
         {
-            // Display the current PID gains
+            const char *arm_text  = ctrl.armed ? "ARMED   " : "DISARMED";
+            const char *mode_text = (dbg_mode > SWITCH_HIGH) ? "ACRO " : "ANGLE";
+            const char *link_text = rc_link_ok() ? "OK  " : "LOST";
+
+            // Throttle stick in percent (0..100)
+            int thr_percent = (int)(((float)dbg_throttle - CRSF_MIN) * 100.0f / (CRSF_MAX - CRSF_MIN));
+
+            if (thr_percent < 0)
+            {
+                thr_percent = 0;
+            }
+
+            if (thr_percent > 100)
+            {
+                thr_percent = 100;
+            }
+
+            // Print one line per pass, then move on to the next
             switch (print_line)
             {
                 case 0:
-                    usb_printf(
-                        "P %6.3f  I %6.3f  D %6.5f\r\n",
-                        ctrl.pitch_rate.kp,
-                        ctrl.pitch_rate.ki,
-                        ctrl.pitch_rate.kd
-                    );
+                    usb_printf("%s | mode %s | radio %s | thr %3d%%\r\n",
+                               arm_text, mode_text, link_text, thr_percent);
                     break;
 
-                default:
+                case 1:
+                    usb_printf("roll %6.1f  pitch %6.1f | gx %5.0f  gy %5.0f  gz %5.0f dps\r\n",
+                               telem_roll_rad  * RAD2DEG,
+                               telem_pitch_rad * RAD2DEG,
+                               dbg_rates[0] * RAD2DEG,
+                               dbg_rates[1] * RAD2DEG,
+                               dbg_rates[2] * RAD2DEG);
                     break;
+
+
+                case 2:
+                    // Motors in their real positions, seen from above (nose at the top)
+                    usb_printf("FL M4 %.2f   FR M2 %.2f\r\n",
+                               dbg_motor[3], dbg_motor[1]);
+                    break;
+
+                case 3:
+                    usb_printf("RL M3 %.2f   RR M1 %.2f \r\n\r\n",
+                               dbg_motor[2], dbg_motor[0]);
+                    break;
+
+
+                case 4:
+                                    usb_printf("PID roll  P %.3f  I %.3f  D %.4f | yaw  P %.3f  I %.3f  D %.4f\r\n",
+                                               ctrl.roll_rate.kp, ctrl.roll_rate.ki, ctrl.roll_rate.kd,
+                                               ctrl.yaw_rate.kp,  ctrl.yaw_rate.ki,  ctrl.yaw_rate.kd);
+                                    break;
+
+                case 5:
+                {
+                    // Bench check: do the motors push back? (PROPS OFF)
+                    char check[128];
+                    float rates_copy[3] = { dbg_rates[0], dbg_rates[1], dbg_rates[2] };
+                    float motor_copy[4] = { dbg_motor[0], dbg_motor[1], dbg_motor[2], dbg_motor[3] };
+
+                    mixer_check_text(check, sizeof(check), ctrl.armed, dbg_throttle, dbg_mode,
+                                     telem_roll_rad, telem_pitch_rad, rates_copy, motor_copy);
+                    usb_print(check);
+                    break;
+                }
+
             }
+
 
             print_line++;
 
-            if (print_line >= 1U)
+            if (print_line >= 6)
             {
-                print_line = 0U;
+                print_line = 0;
             }
         }
 #endif
@@ -403,8 +508,12 @@ void aerocore_init(void)
 
     // Initialize attitude estimator
     attitude_init(&att, stored_gyro_offset);
-    attitude_set_level_trim(&att, -1.0f, 0.5f);
+    /* Level trim (degrees): from your bench check, pitch read +0.4 with 0.5,
+     * so pitch is 0.9. If you have changed it since, keep YOUR numbers. */
+    attitude_set_level_trim(&att, -0.3f, 0.9f);
 
     // Initialize flight controller
     control_init(&ctrl);
+    autotune_init(&ctrl);
+    flight_log_init();
 }

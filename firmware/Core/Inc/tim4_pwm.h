@@ -26,7 +26,7 @@
  * @brief Configures all four TIM4 PWM channels
  *
  * Configures PB6, PB7, PB8 and PB9 as alternate function outputs.
- * Sets the PWM frequency to 50 Hz and initializes all channels
+ * Sets the PWM frequency to 400 Hz and initializes all channels
  * to a 1000 us pulse width.
  */
 void tim4_pwm(void);

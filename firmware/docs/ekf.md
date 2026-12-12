@@ -29,6 +29,8 @@ Yaw is not estimated.
 
 The driver outputs the gyro in deg/s. `main.c` multiplies by `DEG2RAD` before calling the filter, and by `RAD2DEG` when printing angles.
 
+`attitude_get_rates(att, gyro, rates)` gives the controller the same body-frame rates the filter uses: `imu_to_body()` applied, calibration offsets subtracted. The rate PIDs use these, so the EKF and the controller agree on the axes and signs.
+
 ## State
 
 ```
@@ -96,7 +98,7 @@ The level trim (see below) is subtracted from both.
 | Initial P (biases) | 0.01 | Biases start near zero |
 | Q (roll, pitch) | 1e-5 | Gyro integration noise |
 | Q (biases) | 1e-7 | Biases change slowly, so they are predicted more reliably than the angles |
-| R base | 3e-2 | Accelerometer noise. Raised from 3e-3 after shake tests (see Devlogs, problem 10) |
+| R base | 3e-1 | Accelerometer noise. Raised from 3e-3 to 3e-2 after shake tests (see DEVLOG, problem 10), then to 3e-1 (see DEVLOG, problem 25) |
 
 ### Adaptive R (shake rejection)
 
@@ -116,22 +118,28 @@ The trade-off: a larger scale gives less error while shaking but slower recovery
 The gyro has a small fixed zero offset. It is measured while the drone is completely still:
 
 1. `attitude_calibrate_start()`
-2. `attitude_calibrate_add()` for each sample (about 3000 samples, roughly 2 s at 1600 Hz)
+2. `attitude_calibrate_add()` for each sample (for example about 3000 samples, roughly 2 s at 1600 Hz when it was measured)
 3. `attitude_calibrate_finish()` stores the average in `gyro_offset[]`
 
-`attitude_init()` takes the stored offsets (from memory) as an argument, so calibration is optional at startup. The offsets are in rad/s and in the body frame (the calibration applies `imu_to_body()`).
+`attitude_init()` takes the stored offsets as an argument, so calibration is optional at startup. The current values are hard-coded in `stored_gyro_offset[]` in `main.c`. The offsets are in rad/s and in the body frame (the calibration applies `imu_to_body()`).
 
 These offsets are separate from the bias states in the EKF. The offsets are a fixed value measured at rest, and the bias states are meant to track slow changes.
 
 ### Level trim
 
-A level drone can still read about 0.5 to 1.5 degrees because of mounting error and the accelerometer zero-g offset. `attitude_set_level_trim(att, roll_deg, pitch_deg)` stores the values the filter reads when level, and they are subtracted from the accelerometer angles inside `correct()`. It must be redone if the board is remounted.
+A level drone can still read about 0.5 to 1.5 degrees because of mounting error and the accelerometer zero-g offset. `attitude_set_level_trim(att, roll_deg, pitch_deg)` stores the values the filter reads when level, and they are subtracted from the accelerometer angles inside `correct()`. It must be redone if the board is remounted. The current values are set in `aerocore_init()` (`main.c`): roll -0.3 deg, pitch 0.9 deg.
 
 ## Timing
 
-The filter needs the real time between samples. The BMI270 raises INT1 on every new sample (1600 Hz), and the interrupt handler measures the CPU cycles since the previous sample with the DWT counter: `dt = cycles / 96 MHz`. The counter is reset at the end of `bmi_int_init()`, so the first interval is a normal one.
+The filter needs the real time between samples. The BMI270 raises INT1 on every new sample, and the interrupt handler measures the CPU cycles since the previous sample with the DWT counter: `dt = cycles / 96 MHz`. The counter is reset at the end of `bmi_int_init()`, so the first interval is a normal one.
 
-The IMU interrupt (EXTI1) has priority 1 and the radio UART interrupt has priority 0. The UART interrupt can therefore run during the IMU handler's SPI read, so no radio bytes are lost (see `Radio.md`).
+Under FreeRTOS the handler then calls `flight_notify_from_isr()`, which sets a thread flag. `flight_task` sleeps on that flag, so it runs once per sample, straight after the sample arrives.
+
+If the flight task has not picked up the previous sample when the next interrupt fires (`imu_ready` is still 1), the handler **adds** the new interval to `imu_cycles` instead of replacing it. The task then integrates the newest gyro reading over the whole time since its last update, so the angle does not fall behind after a missed sample. Samples with dt outside 0 to 0.1 s are skipped, and if no sample arrives for 200 ms the flight task disarms.
+
+The output data rate is set by `ACC_CONF` and `GYR_CONF` in `bmi_init()`. By the BMI270 datasheet the values written (0x28 and 0x2A) select 100 Hz for the accelerometer and 400 Hz for the gyroscope. They were meant to be 800 Hz (see DEVLOG, problem 19 and Open Issues). The filter itself does not depend on the rate, because it uses the measured dt.
+
+The IMU interrupt (EXTI1) has priority 1 and the radio UART interrupt has priority 0. The UART interrupt can therefore run during the IMU handler's SPI read, so no radio bytes are lost (see [radio.md](radio.md)). Priority 1 is also the highest priority allowed to call FreeRTOS functions (`configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY`), which the thread flag needs.
 
 ## Known limitations
 
@@ -140,4 +148,5 @@ The IMU interrupt (EXTI1) has priority 1 and the radio UART interrupt has priori
 * `S` is computed as `H P + R`, which equals `H P H^T + R` only because H selects the first two states. It must be rewritten if H changes.
 * The accelerometer cannot tell a sustained sideways acceleration from a tilt. The adaptive R reduces the effect, but does not remove it.
 * Yaw is not estimated.
+* The accelerometer range register write goes to the wrong address, so the range is the reset value (see DEVLOG, Open Issues).
 * Not yet tested in flight.

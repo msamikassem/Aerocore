@@ -25,7 +25,7 @@ This is the part I think is most worth documenting.
 
 I have a 4S LiPo feeding this board, and each of the 4 motors can pull up to 15A, so worst case the input rail sees 60A. My plan was to just make the entire bottom copper layer a big `+BATT` zone and let the copper handle it. Sounded reasonable at the time.
 
-After actually checking the filled copper geometry, I found two real probleRedesign PCB layout to fix power distribution issuesms:
+After actually checking the filled copper geometry, I found two real problems:
 
 1. **The battery plane was split into two disconnected islands.** My buck converter sat in the middle of the board, between the battery input and the ESC connectors, and its own footprint clearances plus a couple of GND cutouts ended up slicing the `+BATT` pour into two separate pieces. The regulator's own VIN pins were sitting on an island bridged back to the main plane by about a 0.3mm trace. That's fine for the regulator's own (small) current draw, but it meant the "big 60A plane" wasn't actually one continuous plane at all.
 

@@ -13,8 +13,9 @@
  * (PA4 = CS, PA5 = SCK, PA6 = MISO, PA7 = MOSI). The data-ready
  * interrupt pin INT1 is connected to PA1 (EXTI line 1).
  *
- * Accelerometer: +-4g (8192 LSB/g), output rate 1600 Hz
- * Gyroscope: +-250 dps (131.2 LSB/dps), output rate 1600 Hz
+ * Accelerometer: +-8g (4096 LSB/g, reset range), output rate 100 Hz
+ * Gyroscope: +-2000 dps (16.4 LSB/dps), output rate 400 Hz
+ * (rates decoded from ACC_CONF = 0x28 / GYR_CONF = 0x2A, see bmi_init())
  *
  * Every time a new sample is ready, the BMI270 raises INT1. The
  * interrupt handler reads the sensor, stores the data and the number

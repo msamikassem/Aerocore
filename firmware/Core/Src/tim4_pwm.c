@@ -9,7 +9,7 @@
  * TIM4 clock = 96 MHz
  * 96 MHz / 96 = 1 MHz
  * 1 timer count = 1 us
- * 20 ms period = 50 Hz
+ * ARR = 2499 -> 2.5 ms period = 400 Hz
  *
  * PWM range:
  * 1000 us = minimum command
