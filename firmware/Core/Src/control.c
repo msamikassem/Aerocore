@@ -200,18 +200,18 @@ void control_update(Control *c, const ControlInput *in, float dt, float motor[4]
      * lift (altitude) does not change. Only the balance changes
      *
      *   Motor            roll   pitch   yaw
-     *   M1 rear  right    -      -      +
+     *   M1 rear  right    -      -      -
      *   M2 front right    -      +      +
-     *   M3 rear  left     +      -      -
+     *   M3 rear  left     +      -      +
      *   M4 front left     +      +      -
      * ============================================================ */
 
     float base = MOTOR_IDLE + throttle * (1.0f - MOTOR_IDLE);
 
-    motor[0] = base - roll_cmd - pitch_cmd + yaw_cmd;   // M1 rear right,  CW
-    motor[1] = base - roll_cmd + pitch_cmd + yaw_cmd;   // M2 front right, CCW
-    motor[2] = base + roll_cmd - pitch_cmd - yaw_cmd;   // M3 rear left,   CCW
-    motor[3] = base + roll_cmd + pitch_cmd - yaw_cmd;   // M4 front left,  CW
+    motor[0] = base - roll_cmd - pitch_cmd - yaw_cmd; // M1 rear right  CW
+    motor[1] = base - roll_cmd + pitch_cmd + yaw_cmd; // M2 front right CCW
+    motor[2] = base + roll_cmd - pitch_cmd + yaw_cmd; // M3 rear left   CCW
+    motor[3] = base + roll_cmd + pitch_cmd - yaw_cmd; // M4 front left  CW
 
 
     /*

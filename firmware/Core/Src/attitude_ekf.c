@@ -628,8 +628,8 @@ static void correct(Attitude *att, const float accel_raw[3])
     // Measurement noise matrix (larger = trust accel less)
     float R[2][2] =
     {
-        {3e-2f * r_scale, 0.0f},
-        {0.0f,            3e-2f * r_scale}
+        {3e-1f * r_scale, 0.0f},
+        {0.0f,            3e-1f * r_scale}
     };
 
 

@@ -45,6 +45,8 @@ static uint8_t length = 0;                      // length byte of the packet
 // Latest decoded channel values (11 bits each)
 static uint16_t channels[CRSF_RC_CHANNEL_COUNT];
 
+static uint8_t CRSF_crc8(const uint8_t *data, uint8_t length);   // defined further down
+
 
 static void CRSF_decode_channels(void)
 {
@@ -128,9 +130,15 @@ uint8_t CRSF_process_byte(uint8_t byte)
         if (packet[2] == CRSF_RC_CHANNELS &&
             length == 24)
         {
-            CRSF_decode_channels();
-
             packet_index = 0;
+
+            // Drop corrupted frames: the CRC covers type + payload
+            if (CRSF_crc8(&packet[2], length - 1) != packet[length + 1])
+            {
+                return 0;
+            }
+
+            CRSF_decode_channels();
 
             return 1;
         }

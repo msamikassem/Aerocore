@@ -79,12 +79,12 @@
 
 //Flight settings
 
-#define MAX_ANGLE_RAD   	0.9599f    /* 55 degrees */
+#define MAX_ANGLE_RAD   	0.5236f    /* 30 degrees */
 #define MAX_YAW_RATE_RAD    3.1416f // Full yaw stick = 180 degrees per second
 #define MAX_ACRO_RATE_RAD   5.5f    // Acro mode: full stick = about 315 degrees per second
 #define MAX_RATE_RAD        5.0f    // Angle loop never asks for more than this rate
 
-#define ANGLE_KP            4.0f    // Angle loop gain. Stabilize rotation speed
+#define ANGLE_KP            6.0f    // Angle loop gain. Stabilize rotation speed
 
 #define THROTTLE_MIN        0.05f   // Throttle stick below 5%: motors only idle
 #define MOTOR_IDLE          0.05f   // Lowest motor value while armed
@@ -92,13 +92,13 @@
 // Rate PID gains (starting values, NOT tested)
 
 #define ROLL_PITCH_KP       0.050f
-#define ROLL_PITCH_KI       0.35f
-#define ROLL_PITCH_KD       0.0007f
+#define ROLL_PITCH_KI       0.039f
+#define ROLL_PITCH_KD       0.00013f
 #define ROLL_PITCH_I_LIMIT  0.10f
 #define ROLL_PITCH_OUT_LIM  0.25f
 
-#define YAW_KP              0.050f
-#define YAW_KI              0.35f
+#define YAW_KP              0.040f
+#define YAW_KI              0.00f
 #define YAW_KD              0.0f
 #define YAW_I_LIMIT         0.10f
 #define YAW_OUT_LIM         0.15f
